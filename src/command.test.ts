@@ -1,73 +1,62 @@
 import { assert, test } from 'orca/testing'
-import { pairCommand, peerUrl, sshArgs, tunnelCommand } from './command'
+import { sshArgs, tunnelCommand } from './command'
 import type { BridgeConfig } from './config'
 
 const CONFIG: BridgeConfig = {
   sshTarget: 'jump.example.com',
   sshPort: 22,
   localOrcaPort: 6768,
-  publishPort: 16768,
-  peerPort: 16769,
+  publishPort: 0,
   workspaceId: '',
-  autoConnect: false
+  autoConnect: false,
+  computerName: ''
 }
 
-test('publishes this Orca and pulls in the peer, both on loopback only', () => {
-  const args = sshArgs(CONFIG)
+test('publishes this Orca at its own port and forwards each known computer', () => {
+  const args = sshArgs(CONFIG, 17123, [17500, 16770, 17500])
   assert.ok(args.includes('-tt'))
-  assert.deepEqual(args.slice(args.indexOf('-R'), args.indexOf('-R') + 2), ['-R', '127.0.0.1:16768:127.0.0.1:6768'])
-  assert.deepEqual(args.slice(args.indexOf('-L'), args.indexOf('-L') + 2), ['-L', '127.0.0.1:16769:127.0.0.1:16769'])
+  assert.deepEqual(args.slice(args.indexOf('-R'), args.indexOf('-R') + 2), ['-R', '127.0.0.1:17123:127.0.0.1:6768'])
+  const forwards = args.flatMap((arg, i) => (arg === '-L' ? [args[i + 1]] : []))
+  assert.deepEqual(forwards, ['127.0.0.1:16770:127.0.0.1:16770', '127.0.0.1:17500:127.0.0.1:17500'])
   assert.deepEqual(args.slice(-2), ['--', 'jump.example.com'])
 })
 
-test('fails fast instead of prompting or hanging', () => {
-  const args = sshArgs(CONFIG).join(' ')
-  assert.match(args, /BatchMode=yes/)
-  assert.match(args, /ExitOnForwardFailure=yes/)
-  assert.match(args, /ServerAliveInterval=\d+/)
-  assert.match(args, /LogLevel=VERBOSE/)
+test('never forwards its own port or the local Orca port', () => {
+  const args = sshArgs(CONFIG, 17123, [17123, 6768])
+  assert.equal(args.includes('-L'), false)
 })
 
-test('turns off agent and X11 forwarding whatever ~/.ssh/config says', () => {
-  const args = sshArgs(CONFIG)
-  assert.ok(args.includes('-a'))
-  assert.ok(args.includes('-x'))
-})
-
-test('leaves out a direction that is switched off', () => {
-  assert.equal(sshArgs({ ...CONFIG, publishPort: 0 }).includes('-R'), false)
-  assert.equal(sshArgs({ ...CONFIG, peerPort: 0 }).includes('-L'), false)
+test('fails fast instead of prompting or hanging, without agent or X11', () => {
+  const args = sshArgs(CONFIG, 17123, []).join(' ')
+  for (const option of ['BatchMode=yes', 'ExitOnForwardFailure=yes', 'ServerAliveInterval=30', '-a', '-x']) {
+    assert.ok(args.includes(option), option)
+  }
 })
 
 test('passes a non-default SSH port', () => {
-  const args = sshArgs({ ...CONFIG, sshPort: 2222 })
+  const args = sshArgs({ ...CONFIG, sshPort: 2222 }, 17123, [])
   assert.deepEqual(args.slice(args.indexOf('-p'), args.indexOf('-p') + 2), ['-p', '2222'])
-  assert.equal(sshArgs(CONFIG).includes('-p'), false)
 })
 
-test('wraps ssh in a POSIX reconnect loop that works from any login shell', () => {
-  const command = tunnelCommand(CONFIG)
-  assert.match(command, /^sh -c '/)
+test('the loop reconnects, sends the computer name and runs the coordination script', () => {
+  const command = tunnelCommand(CONFIG, 17123, [16770])
+  assert.match(command, /^sh -c '.*'$/)
   assert.match(command, /while :; do/)
-  assert.match(command, /sleep \d+; done'$/)
-  assert.match(command, /ssh -tt /)
+  assert.match(command, /ssh -tt .* -- jump\.example\.com "echo [A-Za-z0-9+/=]+ \| base64 -d \| sh -s \$n"/)
+  assert.match(command, /scutil --get ComputerName/)
+  assert.equal(command.slice(7, -1).includes("'"), false, 'no single quote inside the sh -c argument')
 })
 
-test('the echoed command line never looks like a status marker', () => {
-  const command = tunnelCommand(CONFIG)
-  assert.equal(command.includes('[peer-bridge]'), false)
-})
-
-test('builds the pairing command and the peer address', () => {
-  assert.equal(pairCommand(CONFIG), 'orca pair --address ws://127.0.0.1:16768')
-  assert.equal(pairCommand({ ...CONFIG, publishPort: 0 }), null)
-  assert.equal(peerUrl(CONFIG), 'ws://127.0.0.1:16769')
-  assert.equal(peerUrl({ ...CONFIG, peerPort: 0 }), null)
-})
-
-test('only one tunnel loop per port pair runs on a machine', () => {
-  const command = tunnelCommand(CONFIG)
-  assert.match(command, /peer-bridge-16768-16769\.pid/)
+test('only one tunnel loop per port runs on a machine', () => {
+  const command = tunnelCommand(CONFIG, 17123, [])
+  assert.match(command, /peer-bridge-17123\.pid/)
   assert.match(command, /kill -0/)
   assert.ok(!command.includes('[peer-bridge] already running'), 'the echoed command never matches the marker')
+  assert.ok(!command.includes('[peer-bridge] connecting'))
+})
+
+test('a computer name from the settings replaces the Mac name', () => {
+  const command = tunnelCommand({ ...CONFIG, computerName: 'MacBook-Work' }, 17123, [])
+  assert.match(command, /n=MacBook-Work;/)
+  assert.ok(!command.includes('scutil'))
 })

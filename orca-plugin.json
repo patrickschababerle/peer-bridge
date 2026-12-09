@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "peer-bridge",
   "name": "Peer Bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Reach the Orca on your other computer through an SSH host you already use: no VPN, nothing to install, nothing stored on the SSH host.",
   "author": {
     "name": "Patrick Schababerle",
@@ -66,6 +66,15 @@
         "placeholder": "my-server"
       },
       {
+        "key": "computerName",
+        "title": "Computer name",
+        "description": "How this computer appears to your other computers. Empty: the Mac's computer name.",
+        "type": "string",
+        "default": "",
+        "maxLength": 40,
+        "placeholder": "MacBook Work"
+      },
+      {
         "key": "sshPort",
         "title": "SSH port",
         "type": "integer",
@@ -84,19 +93,10 @@
       },
       {
         "key": "publishPort",
-        "title": "Publish port",
-        "description": "Port on the SSH host where this Orca is offered to your other computer (loopback only). 0 turns it off. Use the other computer's peer port here.",
+        "title": "Port on the SSH host",
+        "description": "Where this Orca is offered to your other computers on the SSH host (loopback only). 0: picked automatically once and kept. Every computer needs its own.",
         "type": "integer",
-        "default": 16768,
-        "minimum": 0,
-        "maximum": 65535
-      },
-      {
-        "key": "peerPort",
-        "title": "Peer port",
-        "description": "Port on the SSH host where your other computer offers its Orca; it appears here as ws://127.0.0.1:<port>. 0 turns it off. Use the other computer's publish port here.",
-        "type": "integer",
-        "default": 16769,
+        "default": 0,
         "minimum": 0,
         "maximum": 65535
       },

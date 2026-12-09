@@ -1,4 +1,5 @@
-// Sidebar panel: tunnel state, connect/disconnect, and the one-time pairing steps.
+// Sidebar panel: tunnel state, connect/disconnect, and the other computers the SSH host knows,
+// each with one Share button. No ports, no links to copy.
 import {
   atom,
   Badge,
@@ -7,7 +8,6 @@ import {
   Card,
   Code,
   Heading,
-  Input,
   plugin,
   read,
   Row,
@@ -16,13 +16,14 @@ import {
   Text,
   type PanelContext
 } from 'orca'
-import { MAX_LINK_LENGTH } from './pairing'
-import type { BridgeSnapshot } from './protocol'
+import type { BridgeSnapshot, PeerView } from './protocol'
 import type { TunnelState } from './status'
 
 const snapshot = atom<BridgeSnapshot | null>(null)
 const busy = atom(false)
 const failure = atom<string | null>(null)
+/** Port of the computer a Share is running for. */
+const sharing = atom<number | null>(null)
 
 const BADGE_TONE: Record<TunnelState, 'neutral' | 'accent' | 'success' | 'danger'> = {
   off: 'neutral',
@@ -40,6 +41,18 @@ async function run(name: 'bridge.connect' | 'bridge.disconnect'): Promise<void> 
     set(failure, error instanceof Error ? error.message : String(error))
   } finally {
     set(busy, false)
+  }
+}
+
+async function share(port: number): Promise<void> {
+  set(sharing, port)
+  set(failure, null)
+  try {
+    set(snapshot, await plugin.request('bridge.share', { port }))
+  } catch (error: unknown) {
+    set(failure, error instanceof Error ? error.message : String(error))
+  } finally {
+    set(sharing, null)
   }
 }
 
@@ -62,127 +75,48 @@ function Controls({ state, configured }: { state: TunnelState; configured: boole
   )
 }
 
-const link = atom<string | null>(null)
-const pasted = atom('')
-const pairing = atom(false)
-const pairFailure = atom<string | null>(null)
-const paired = atom<string | null>(null)
-
-async function pair<T>(action: () => Promise<T>, done: (value: T) => void): Promise<void> {
-  set(pairing, true)
-  set(pairFailure, null)
-  try {
-    done(await action())
-  } catch (error: unknown) {
-    set(pairFailure, error instanceof Error ? error.message : String(error))
-  } finally {
-    set(pairing, false)
-  }
-}
-
-function createLink(): Promise<void> {
-  set(paired, null)
-  return pair(() => plugin.request('bridge.createLink'), (answer) => set(link, answer.link))
-}
-
-function addPeer(): Promise<void> {
-  set(link, null)
-  return pair(
-    () => plugin.request('bridge.addPeer', { link: read(pasted) }),
-    (answer) => {
-      set(pasted, '')
-      set(paired, answer.name)
-    }
-  )
-}
-
-function ManualPairing({ data }: { data: BridgeSnapshot }) {
-  const current = read(link)
-  const working = read(pairing)
-  const problem = read(pairFailure)
-  const done = read(paired)
-  const connected = data.state === 'connected'
+function Peer({ peer, connected }: { peer: PeerView; connected: boolean }) {
+  const running = read(sharing)
+  const name = peer.name.replace(/-/g, ' ')
   return (
-    <Card title="Pair once" description="Once per direction: create the link here, paste it in Peer Bridge on the other computer.">
-      <Stack gap="sm">
-        {data.publishPort !== 0 ? (
-          <Stack gap="xs">
-            <Button icon="link" disabled={working} onPress={() => void createLink()}>
-              Create link for the other computer
-            </Button>
-            {current !== null ? (
-              <Stack gap="xs">
-                <Code block>{current}</Code>
-                <Text muted size="sm">Copy it and paste it on the other computer. It grants access to this Orca: send it only to yourself.</Text>
-              </Stack>
-            ) : null}
-          </Stack>
-        ) : null}
-        {data.peerPort !== 0 ? (
-          <Stack gap="xs">
-            <Input
-              label="Add the other computer"
-              placeholder="orca://pair?code=…"
-              type="password"
-              value={read(pasted)}
-              maxLength={MAX_LINK_LENGTH}
-              disabled={working}
-              onChange={(value) => set(pasted, value)}
-              onSubmit={() => void addPeer()}
-            />
-            <Button icon="check" disabled={working || !connected || read(pasted).trim() === ''} onPress={() => void addPeer()}>
-              Add
-            </Button>
-            {!connected ? <Text muted size="sm">Connect the tunnel first.</Text> : null}
-          </Stack>
-        ) : null}
-        {problem !== null ? <Callout tone="danger" title="Pairing did not work">{problem}</Callout> : null}
-        {done !== null ? (
-          <Callout tone="success" title="Paired">
-            The other computer is saved as {done} under Settings → Remote Orca Servers.
-          </Callout>
-        ) : null}
-      </Stack>
-    </Card>
-  )
-}
-
-const PEER_TONE = { online: 'success', offline: 'neutral', unknown: 'neutral' } as const
-
-function share(): Promise<void> {
-  return pair(() => plugin.request('bridge.share'), (answer) => set(snapshot, answer))
-}
-
-function OtherComputer({ data }: { data: BridgeSnapshot }) {
-  const working = read(pairing)
-  const problem = read(pairFailure) ?? data.pairingError
-  const connected = data.state === 'connected'
-  return (
-    <Card title="Other computer" description="Press Share on each computer once. Orca remembers both from then on.">
-      <Stack gap="sm">
+    <Card title={name}>
+      <Stack gap="xs">
         <Row justify="between">
-          <Text size="sm">Tunnel on the other computer</Text>
-          <Badge tone={PEER_TONE[data.peer]}>{connected ? data.peer : 'unknown'}</Badge>
+          <Text size="sm">{peer.access !== null ? `You can open it: Remote Orca Servers → ${peer.access}` : 'You cannot open it yet.'}</Text>
+          <Badge tone={peer.online ? 'success' : 'neutral'}>{peer.online ? 'online' : 'offline'}</Badge>
         </Row>
-        <Text size="sm">
-          {data.access !== null
-            ? `You can open it: Settings → Remote Orca Servers → ${data.access}.`
-            : 'You cannot open it yet: press Share on the other computer.'}
-        </Text>
-        <Text size="sm">{data.shared ? 'It can open this Orca.' : 'It cannot open this Orca yet.'}</Text>
+        <Text size="sm">{peer.shared ? 'It can open this Orca.' : 'It cannot open this Orca yet.'}</Text>
         <Button
           icon="globe"
-          disabled={working || !connected || data.peer !== 'online'}
-          onPress={() => void share()}
+          disabled={running !== null || !connected || !peer.online}
+          onPress={() => void share(peer.port)}
         >
-          {data.shared ? 'Share this Orca again' : 'Share this Orca'}
+          {running === peer.port ? 'Sharing…' : peer.shared ? `Share again with ${name}` : `Share this Orca with ${name}`}
         </Button>
-        {connected && data.peer === 'offline' ? (
-          <Text muted size="sm">Start Peer Bridge on the other computer to share.</Text>
-        ) : null}
-        {problem !== null ? <Callout tone="danger" title="Sharing did not work">{problem}</Callout> : null}
       </Stack>
     </Card>
+  )
+}
+
+function Computers({ data }: { data: BridgeSnapshot }) {
+  const connected = data.state === 'connected'
+  return (
+    <Stack gap="sm">
+      <Text muted size="sm">
+        Press Share next to each computer once; on the other computer, press Share for this one. Orca remembers them
+        from then on.
+      </Text>
+      {data.peers.length === 0 ? (
+        <Text muted size="sm">
+          {connected && data.peersKnown
+            ? 'No other computer is connected yet. Start Peer Bridge with the same SSH host there.'
+            : 'Connect to see your other computers.'}
+        </Text>
+      ) : (
+        data.peers.map((peer) => <Peer key={String(peer.port)} peer={peer} connected={connected} />)
+      )}
+      {data.pairingError !== null ? <Callout tone="danger" title="Pairing did not work">{data.pairingError}</Callout> : null}
+    </Stack>
   )
 }
 
@@ -212,7 +146,7 @@ export default function Panel() {
       )}
       {error !== null ? <Callout tone="danger" title="That did not work">{error}</Callout> : null}
       <Controls state={data.state} configured={data.configErrors.length === 0} />
-      {data.configErrors.length > 0 ? null : data.canShare ? <OtherComputer data={data} /> : <ManualPairing data={data} />}
+      {data.configErrors.length === 0 ? <Computers data={data} /> : null}
     </Stack>
   )
 }

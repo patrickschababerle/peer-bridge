@@ -6,7 +6,6 @@ const VALID = {
   sshPort: 22,
   localOrcaPort: 6768,
   publishPort: 16768,
-  peerPort: 16769,
   workspaceId: '',
   autoConnect: false
 }
@@ -43,26 +42,20 @@ test('refuses ports outside their range', () => {
   assert.equal(parseConfig({ ...VALID, sshPort: 0 }).ok, false)
   assert.equal(parseConfig({ ...VALID, localOrcaPort: 70000 }).ok, false)
   assert.equal(parseConfig({ ...VALID, publishPort: 80 }).ok, false)
-  assert.equal(parseConfig({ ...VALID, peerPort: 1.5 }).ok, false)
+  assert.equal(parseConfig({ ...VALID, publishPort: 1.5 }).ok, false)
   assert.equal(parseConfig({ ...VALID, publishPort: '16768' }).ok, false)
 })
 
-test('allows switching off one direction with port 0', () => {
+test('publish port 0 means automatic', () => {
   assert.equal(parseConfig({ ...VALID, publishPort: 0 }).ok, true)
-  assert.equal(parseConfig({ ...VALID, peerPort: 0 }).ok, true)
 })
 
-test('needs at least one direction', () => {
-  const result = parseConfig({ ...VALID, publishPort: 0, peerPort: 0 })
-  assert.equal(result.ok, false)
+test('ignores the peer port of earlier versions', () => {
+  assert.equal(parseConfig({ ...VALID, peerPort: 16769 }).ok, true)
 })
 
-test('refuses the same port for both directions', () => {
-  assert.equal(parseConfig({ ...VALID, peerPort: 16768 }).ok, false)
-})
-
-test('refuses a peer port that collides with the local Orca', () => {
-  assert.equal(parseConfig({ ...VALID, localOrcaPort: 16769 }).ok, false)
+test('refuses a publish port that collides with the local Orca', () => {
+  assert.equal(parseConfig({ ...VALID, localOrcaPort: 16768 }).ok, false)
 })
 
 test('fills missing optional values with defaults', () => {
@@ -71,9 +64,14 @@ test('fills missing optional values with defaults', () => {
   if (result.ok) {
     assert.equal(result.config.sshPort, 22)
     assert.equal(result.config.localOrcaPort, 6768)
-    assert.equal(result.config.publishPort, 16768)
-    assert.equal(result.config.peerPort, 16769)
+    assert.equal(result.config.publishPort, 0)
     assert.equal(result.config.workspaceId, '')
     assert.equal(result.config.autoConnect, false)
   }
+})
+
+test('computer name: spaces become dashes, shell characters are refused', () => {
+  const result = parseConfig({ ...VALID, computerName: ' MacBook Work ' })
+  assert.equal(result.ok && result.config.computerName, 'MacBook-Work')
+  for (const name of ['a;b', '$(id)', "a'b", 'x'.repeat(41)]) assert.equal(parseConfig({ ...VALID, computerName: name }).ok, false, name)
 })

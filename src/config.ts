@@ -6,10 +6,12 @@ export interface BridgeConfig {
   readonly sshTarget: string
   readonly sshPort: number
   readonly localOrcaPort: number
+  /** 0: automatic, picked once per computer and kept (see worker.ts). */
   readonly publishPort: number
-  readonly peerPort: number
   readonly workspaceId: string
   readonly autoConnect: boolean
+  /** Shown to the other computers; empty: this Mac's computer name. */
+  readonly computerName: string
 }
 
 export type ConfigResult =
@@ -19,10 +21,10 @@ export type ConfigResult =
 export const DEFAULTS: Omit<BridgeConfig, 'sshTarget'> = {
   sshPort: 22,
   localOrcaPort: 6768,
-  publishPort: 16768,
-  peerPort: 16769,
+  publishPort: 0,
   workspaceId: '',
-  autoConnect: false
+  autoConnect: false,
+  computerName: ''
 }
 
 /** Unprivileged ports only on the jump host: ssh can bind them without root. */
@@ -31,6 +33,7 @@ const MAX_PORT = 65535
 const HOST_TOKEN = '[A-Za-z0-9_][A-Za-z0-9._-]*'
 const SSH_TARGET = new RegExp(`^(${HOST_TOKEN}@)?${HOST_TOKEN}$`)
 const WORKSPACE_ID = /^[A-Za-z0-9._:/@-]*$/
+const COMPUTER_NAME = /^[A-Za-z0-9._ -]{0,40}$/
 /** Same limits as the settings in orca-plugin.json, enforced here too. */
 const MAX_TARGET_LENGTH = 253
 const MAX_WORKSPACE_ID_LENGTH = 512
@@ -40,8 +43,7 @@ type PortRule = { readonly key: keyof BridgeConfig; readonly label: string; read
 const PORT_RULES: readonly PortRule[] = [
   { key: 'sshPort', label: 'SSH port', min: 1, allowOff: false },
   { key: 'localOrcaPort', label: 'Local Orca port', min: 1, allowOff: false },
-  { key: 'publishPort', label: 'Publish port', min: MIN_TUNNEL_PORT, allowOff: true },
-  { key: 'peerPort', label: 'Peer port', min: MIN_TUNNEL_PORT, allowOff: true }
+  { key: 'publishPort', label: 'Port on the SSH host', min: MIN_TUNNEL_PORT, allowOff: true }
 ]
 
 function pick<T>(raw: Readonly<Record<string, unknown>>, key: string, fallback: T): unknown {
@@ -53,7 +55,7 @@ function portError(rule: PortRule, value: unknown): string | null {
   if (typeof value !== 'number' || !Number.isInteger(value)) return `${rule.label} must be a whole number.`
   if (rule.allowOff && value === 0) return null
   if (value < rule.min || value > MAX_PORT) {
-    const off = rule.allowOff ? ' (or 0 to switch it off)' : ''
+    const off = rule.allowOff ? ' (or 0 for automatic)' : ''
     return `${rule.label} must be between ${rule.min} and ${MAX_PORT}${off}.`
   }
   return null
@@ -74,9 +76,9 @@ function workspaceIdError(value: unknown): string | null {
 
 function relationErrors(config: BridgeConfig): string[] {
   const errors: string[] = []
-  if (config.publishPort === 0 && config.peerPort === 0) errors.push('Turn on at least one direction: publish port or peer port.')
-  if (config.publishPort !== 0 && config.publishPort === config.peerPort) errors.push('Publish port and peer port must differ.')
-  if (config.peerPort !== 0 && config.peerPort === config.localOrcaPort) errors.push('Peer port must differ from the local Orca port.')
+  if (config.publishPort !== 0 && config.publishPort === config.localOrcaPort) {
+    errors.push('The port on the SSH host must differ from the local Orca port.')
+  }
   return errors
 }
 
@@ -90,11 +92,18 @@ export function parseConfig(raw: Readonly<Record<string, unknown>>): ConfigResul
     targetError(candidate.sshTarget),
     ...PORT_RULES.map((rule) => portError(rule, candidate[rule.key])),
     workspaceIdError(candidate.workspaceId),
-    typeof candidate.autoConnect === 'boolean' ? null : 'Auto-connect must be on or off.'
+    typeof candidate.autoConnect === 'boolean' ? null : 'Auto-connect must be on or off.',
+    typeof candidate.computerName === 'string' && COMPUTER_NAME.test(candidate.computerName.trim())
+      ? null
+      : 'Computer name may have up to 40 letters, digits, spaces, ".", "_" and "-".'
   ].filter((error): error is string => error !== null)
   if (errors.length > 0) return { ok: false, errors }
 
-  const config: BridgeConfig = { ...(candidate as unknown as BridgeConfig), sshTarget: (candidate.sshTarget as string).trim() }
+  const config: BridgeConfig = {
+    ...(candidate as unknown as BridgeConfig),
+    sshTarget: (candidate.sshTarget as string).trim(),
+    computerName: (candidate.computerName as string).trim().replace(/ +/g, '-')
+  }
   const related = relationErrors(config)
   return related.length > 0 ? { ok: false, errors: related } : { ok: true, config }
 }
