@@ -64,3 +64,10 @@ test('builds the pairing command and the peer address', () => {
   assert.equal(peerUrl(CONFIG), 'ws://127.0.0.1:16769')
   assert.equal(peerUrl({ ...CONFIG, peerPort: 0 }), null)
 })
+
+test('only one tunnel loop per port pair runs on a machine', () => {
+  const command = tunnelCommand(CONFIG)
+  assert.match(command, /peer-bridge-16768-16769\.pid/)
+  assert.match(command, /kill -0/)
+  assert.ok(!command.includes('[peer-bridge] already running'), 'the echoed command never matches the marker')
+})

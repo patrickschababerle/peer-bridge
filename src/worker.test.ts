@@ -208,3 +208,53 @@ test('a link the other computer shared is added once, automatically', async () =
   assert.equal(adds.length, 1, 'the same link is never added twice')
   await worker.deactivate()
 })
+
+test('a busy Orca never makes the worker forget its tunnel or start a second one', async () => {
+  let busy = false
+  const mock = mockHost({
+    settings: SETTINGS,
+    results: {
+      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [], truncated: false },
+      'terminal.create': { terminalId: 'term-1' },
+      'terminal.read': () => {
+        if (busy) throw hostError('runtime_unavailable', 'this Orca host cannot run workspace actions now')
+        return { lines: CONNECTED_LINES, truncated: false }
+      },
+      'terminal.close': { closed: true },
+      'statusBar.update': { ok: true }
+    }
+  })
+  const worker = await mountWorker(main, { host: mock })
+  await worker.request('bridge.connect')
+  busy = true
+  const status = await worker.request('bridge.connect')
+  assert.equal(status.state, 'connected', 'keeps the last known state')
+  assert.equal(mock.callsOf('terminal.create').length, 1)
+  await worker.deactivate()
+})
+
+test('connect adopts a tunnel terminal it lost track of instead of starting another', async () => {
+  const mock = mockHost({
+    settings: SETTINGS,
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-1',
+        branch: 'main',
+        displayName: 'demo',
+        terminals: [{ id: 'term-old', title: 'Peer Bridge tunnel' }]
+      },
+      'workspace.list': { workspaces: [], truncated: false },
+      'terminal.create': { terminalId: 'term-new' },
+      'terminal.read': { lines: CONNECTED_LINES, truncated: false },
+      'terminal.close': { closed: true },
+      'statusBar.update': { ok: true }
+    }
+  })
+  const worker = await mountWorker(main, { host: mock })
+  const status = await worker.request('bridge.connect')
+  assert.equal(status.state, 'connected')
+  assert.equal(mock.callsOf('terminal.create').length, 0)
+  assert.deepEqual(mock.callsOf('terminal.read')[0], { terminalId: 'term-old', maxLines: 150 })
+  await worker.deactivate()
+})

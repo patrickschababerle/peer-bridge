@@ -77,3 +77,9 @@ test('a local port already in use is an error', () => {
   assert.equal(status.state, 'error')
   assert.match(status.detail, /Address already in use/)
 })
+
+test('a second loop reports the one already running', () => {
+  const status = parseStatus(['[peer-bridge] already running in another terminal (pid 4242)'])
+  assert.equal(status.state, 'error')
+  assert.match(status.detail, /already running in another terminal \(pid 4242\)/)
+})

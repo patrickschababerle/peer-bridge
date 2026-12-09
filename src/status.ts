@@ -11,6 +11,7 @@ export interface TunnelStatus {
 
 const CONNECTING = `${MARKER} connecting`
 const DISCONNECTED = `${MARKER} disconnected`
+const DUPLICATE = `${MARKER} already running`
 const AUTHENTICATED = /^Authenticated to (\S+)/
 
 const FAILURES: readonly RegExp[] = [
@@ -46,6 +47,8 @@ function newestAttempt(lines: readonly string[]): readonly string[] {
 }
 
 export function parseStatus(lines: readonly string[]): TunnelStatus {
+  const duplicate = lines.map((line) => line.trim()).find((line) => line.startsWith(DUPLICATE))
+  if (duplicate) return { state: 'error', detail: clean(`Tunnel ${duplicate.slice(MARKER.length + 1)}. Disconnect, then close that terminal.`) }
   const attempt = newestAttempt(lines)
   const failure = attempt.find((line) => FAILURES.some((pattern) => pattern.test(line)))
   if (failure) return { state: 'error', detail: clean(failure) }

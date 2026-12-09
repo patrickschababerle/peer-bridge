@@ -58,19 +58,34 @@ interface Tunnel {
 }
 
 const NO_TUNNEL: Tunnel = { status: OFF, peer: 'unknown', offer: null }
+const BUSY: TunnelStatus = { state: 'connecting', detail: 'Orca is busy; checking the tunnel again shortly.' }
+
+/** Orca busy or restarting: the terminal is most likely still there, so keep it. */
+function isTransient(error: unknown): boolean {
+  const { code, retryable } = (error ?? {}) as { code?: unknown; retryable?: unknown }
+  return retryable === true || code === 'runtime_unavailable'
+}
+
+let lastTunnel: Tunnel | null = null
 
 /** null when the terminal is gone (closed by hand, Orca restarted, plugin reloaded). */
 async function readTunnel(orca: OrcaWorkerApi, terminalId: string): Promise<Tunnel | null> {
   try {
     const { lines } = await orca.host.call('terminal.read', { terminalId, maxLines: READ_LINES })
     const status = parseStatus(lines)
-    return {
+    lastTunnel = {
       status,
       peer: status.state === 'connected' ? parsePresence(lines) : 'unknown',
       offer: parseOffer(lines)
     }
+    return lastTunnel
   } catch (error: unknown) {
+    if (isTransient(error)) {
+      orca.log(`tunnel terminal ${terminalId} not readable right now: ${errorMessage(error)}`)
+      return { ...(lastTunnel ?? NO_TUNNEL), status: lastTunnel?.status ?? BUSY, offer: null }
+    }
     orca.log(`tunnel terminal ${terminalId} is gone: ${errorMessage(error)}`)
+    lastTunnel = null
     return null
   }
 }
@@ -161,15 +176,33 @@ async function resolveWorkspace(orca: OrcaWorkerApi, config: BridgeConfig): Prom
   throw new Error('Open a workspace first: Orca runs the tunnel in one of its terminals.')
 }
 
+const TUNNEL_TITLE = 'Peer Bridge tunnel'
+
+/** A tunnel terminal this plugin lost track of (Orca restarted, storage cleared). */
+async function findTunnelTerminal(orca: OrcaWorkerApi): Promise<string | null> {
+  try {
+    const context = await orca.host.call('workspace.readContext', {})
+    return context?.terminals.find((terminal) => terminal.title === TUNNEL_TITLE)?.id ?? null
+  } catch {
+    return null
+  }
+}
+
 async function connect(orca: OrcaWorkerApi): Promise<BridgeSnapshot> {
   const result = await loadConfig(orca)
   if (!result.ok) return refresh(orca)
   if ((await currentStatus(orca)).state !== 'off') return refresh(orca)
 
+  const adopted = await findTunnelTerminal(orca)
+  if (adopted !== null) {
+    await orca.storage.set(TERMINAL_KEY, adopted)
+    orca.log(`found the running tunnel again in terminal ${adopted}`)
+    return refresh(orca)
+  }
   const workspaceId = await resolveWorkspace(orca, result.config)
   const { terminalId } = await orca.host.call('terminal.create', {
     workspaceId,
-    title: 'Peer Bridge tunnel',
+    title: TUNNEL_TITLE,
     command: tunnelCommand(result.config)
   })
   await orca.storage.set(TERMINAL_KEY, terminalId)
@@ -340,4 +373,5 @@ export function deactivate(): void {
   if (poller !== null) clearInterval(poller)
   poller = null
   lastPublished = ''
+  lastTunnel = null
 }

@@ -43,7 +43,17 @@ function echoMarker(text: string): string {
 /** A POSIX loop, run through sh so it works whatever the person's login shell is. */
 export function tunnelCommand(config: BridgeConfig): string {
   const ssh = sshCommandLine(config)
+  // One loop per port pair on this machine: a second one (a lost terminal, a second Orca
+  // window) would only fight the first over the same ports. The pid file is removed on exit;
+  // a stale one (crash) is ignored because its pid no longer runs.
+  const lock = `l="\${TMPDIR:-/tmp}/peer-bridge-${config.publishPort}-${config.peerPort}.pid"`
+  const guard = [
+    `${lock};`,
+    `if [ -f "$l" ] && kill -0 "$(cat "$l")" 2>/dev/null; then ${echoMarker('already running in another terminal (pid $(cat "$l"))')}; exit 0; fi;`,
+    'echo $$ > "$l"; trap "rm -f \"$l\"; exit" INT TERM HUP; trap "rm -f \"$l\"" EXIT;'
+  ].join(' ')
   const loop = [
+    guard,
     'while :; do',
     `${echoMarker('connecting')};`,
     `${ssh};`,
