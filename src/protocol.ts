@@ -20,6 +20,10 @@ declare module 'orca' {
     'bridge.connect': { output: BridgeSnapshot }
     /** Closes the tunnel terminal. */
     'bridge.disconnect': { output: BridgeSnapshot }
+    /** Creates the access link the other computer pastes into its Peer Bridge panel. */
+    'bridge.createLink': { output: { link: string } }
+    /** Saves the other computer as a remote Orca server from its pasted link. */
+    'bridge.addPeer': { input: { link: string }; output: { name: string } }
   }
   interface PluginPanelEvents {
     /** Posted to open panels whenever the snapshot changes. */

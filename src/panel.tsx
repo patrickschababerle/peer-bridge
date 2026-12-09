@@ -7,6 +7,7 @@ import {
   Card,
   Code,
   Heading,
+  Input,
   plugin,
   read,
   Row,
@@ -15,6 +16,7 @@ import {
   Text,
   type PanelContext
 } from 'orca'
+import { MAX_LINK_LENGTH } from './pairing'
 import type { BridgeSnapshot } from './protocol'
 import type { TunnelState } from './status'
 
@@ -60,23 +62,85 @@ function Controls({ state, configured }: { state: TunnelState; configured: boole
   )
 }
 
+const link = atom<string | null>(null)
+const pasted = atom('')
+const pairing = atom(false)
+const pairFailure = atom<string | null>(null)
+const paired = atom<string | null>(null)
+
+async function pair<T>(action: () => Promise<T>, done: (value: T) => void): Promise<void> {
+  set(pairing, true)
+  set(pairFailure, null)
+  try {
+    done(await action())
+  } catch (error: unknown) {
+    set(pairFailure, error instanceof Error ? error.message : String(error))
+  } finally {
+    set(pairing, false)
+  }
+}
+
+function createLink(): Promise<void> {
+  set(paired, null)
+  return pair(() => plugin.request('bridge.createLink'), (answer) => set(link, answer.link))
+}
+
+function addPeer(): Promise<void> {
+  set(link, null)
+  return pair(
+    () => plugin.request('bridge.addPeer', { link: read(pasted) }),
+    (answer) => {
+      set(pasted, '')
+      set(paired, answer.name)
+    }
+  )
+}
+
 function Pairing({ data }: { data: BridgeSnapshot }) {
+  const current = read(link)
+  const working = read(pairing)
+  const problem = read(pairFailure)
+  const done = read(paired)
+  const connected = data.state === 'connected'
   return (
-    <Card title="Pair once" description="Do this in both directions, with the tunnel connected on both computers.">
+    <Card title="Pair once" description="Once per direction: create the link here, paste it in Peer Bridge on the other computer.">
       <Stack gap="sm">
-        {data.pairCommand !== null ? (
+        {data.publishPort !== 0 ? (
           <Stack gap="xs">
-            <Text size="sm">1. Run on this computer:</Text>
-            <Code block>{data.pairCommand}</Code>
-            <Text size="sm">2. On the other computer: Settings → Remote Orca Servers → Add Server, paste the printed link.</Text>
+            <Button icon="link" disabled={working} onPress={() => void createLink()}>
+              Create link for the other computer
+            </Button>
+            {current !== null ? (
+              <Stack gap="xs">
+                <Code block>{current}</Code>
+                <Text muted size="sm">Copy it and paste it on the other computer. It grants access to this Orca: send it only to yourself.</Text>
+              </Stack>
+            ) : null}
           </Stack>
-        ) : (
-          <Text muted size="sm">Publishing is off: the other computer cannot reach this Orca.</Text>
-        )}
-        {data.peerUrl !== null ? (
-          <Text muted size="sm">
-            The other computer's Orca answers here at <Code>{data.peerUrl}</Code>.
-          </Text>
+        ) : null}
+        {data.peerPort !== 0 ? (
+          <Stack gap="xs">
+            <Input
+              label="Add the other computer"
+              placeholder="orca://pair?code=…"
+              type="password"
+              value={read(pasted)}
+              maxLength={MAX_LINK_LENGTH}
+              disabled={working}
+              onChange={(value) => set(pasted, value)}
+              onSubmit={() => void addPeer()}
+            />
+            <Button icon="check" disabled={working || !connected || read(pasted).trim() === ''} onPress={() => void addPeer()}>
+              Add
+            </Button>
+            {!connected ? <Text muted size="sm">Connect the tunnel first.</Text> : null}
+          </Stack>
+        ) : null}
+        {problem !== null ? <Callout tone="danger" title="Pairing did not work">{problem}</Callout> : null}
+        {done !== null ? (
+          <Callout tone="success" title="Paired">
+            The other computer is saved as {done} under Settings → Remote Orca Servers.
+          </Callout>
         ) : null}
       </Stack>
     </Card>
@@ -99,7 +163,12 @@ export default function Panel() {
         </Callout>
       ) : (
         <Text muted size="sm">
-          {data.detail} Via <Code>{data.sshTarget ?? '-'}</Code>.
+          {data.detail}
+          {data.state === 'connected' ? null : (
+            <>
+              {' '}Via <Code>{data.sshTarget ?? '-'}</Code>.
+            </>
+          )}
         </Text>
       )}
       {error !== null ? <Callout tone="danger" title="That did not work">{error}</Callout> : null}

@@ -42,9 +42,11 @@ only while its sshd has `GatewayPorts no` (the default) or `clientspecified`; wi
 
    One computer's publish port is the other's peer port.
 3. Press **Connect** in the Peer Bridge panel (or the status bar item) on both computers.
-4. Pair once in each direction. On computer A run the command the panel shows,
-   `orca pair --address ws://127.0.0.1:16768`, and add the printed link on computer B under
-   Settings → Remote Orca Servers → Add Server. Then the same from B to A.
+4. Pair once in each direction, all in the panel: on computer A press **Create link for the
+   other computer** and copy the link; on computer B paste it into **Add the other computer**
+   and press **Add**. Then the same from B to A. The other computer then appears under
+   Settings → Remote Orca Servers as `peer-bridge-<peer port>`; pairing again replaces it.
+   The link grants access to that Orca: move it only between your own computers.
 
 Turn on **Connect when Orca starts** to skip step 3 from then on.
 
@@ -54,6 +56,9 @@ Turn on **Connect when Orca starts** to skip step 3 from then on.
   and runs `ssh -N` with the two forwards in a reconnect loop.
 - Reads that terminal's output to show the state: `off`, `connecting`, `connected` or `error`.
 - Closes only the terminal it opened.
+- For pairing, runs Orca's own CLI (`orca pair`, `orca environment rm|add`) in a short-lived
+  helper terminal, reads the result back and closes it again. A pasted link is checked first:
+  exact `orca://pair?code=` format, and it must dial the other computer through the tunnel.
 
 Approval asks for: its own settings and storage, reading workspaces (to find one for the
 terminal), and opening, reading and closing terminals. All settings are validated before

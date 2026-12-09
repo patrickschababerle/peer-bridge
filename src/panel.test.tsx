@@ -18,7 +18,7 @@ test('shows the state and connects', async () => {
   const host = mockHost({ requests: { 'bridge.status': OFF, 'bridge.connect': CONNECTED } })
   const view = await mount(panel, { host })
   assert.equal(view.find({ role: 'status' })?.text, 'off')
-  assert.ok(view.find({ text: 'orca pair --address ws://127.0.0.1:16768' }))
+  assert.ok(view.find({ text: 'Create link for the other computer' }))
 
   await view.press({ text: 'Connect' })
   assert.equal(view.find({ role: 'status' })?.text, 'connected')
@@ -41,7 +41,7 @@ test('asks for settings before anything else', async () => {
   const host = mockHost({ requests: { 'bridge.status': unset } })
   const view = await mount(panel, { host })
   assert.ok(view.summary().some((line) => /Finish the settings first/.test(line)))
-  assert.equal(view.find({ text: /orca pair/ }), null)
+  assert.equal(view.find({ text: /Create link/ }), null)
   await view.unmount()
 })
 
@@ -57,5 +57,51 @@ test('shows a failed request', async () => {
   const view = await mount(panel, { host })
   await view.press({ text: 'Connect' })
   assert.ok(view.find({ text: /Open a workspace first/ }))
+  await view.unmount()
+})
+
+const LINK = 'orca://pair?code=abc'
+
+test('creates a link to copy, without a terminal by hand', async () => {
+  const host = mockHost({ requests: { 'bridge.status': OFF, 'bridge.createLink': { link: LINK } } })
+  const view = await mount(panel, { host })
+  await view.press({ text: 'Create link for the other computer' })
+  assert.ok(view.find({ text: LINK }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('adds the other computer from a pasted link once connected', async () => {
+  const sent: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'bridge.status': CONNECTED,
+      'bridge.addPeer': (input) => {
+        sent.push(input)
+        return { name: 'peer-bridge-16769' }
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  await view.type({ label: 'Add the other computer' }, LINK)
+  await view.press({ text: 'Add' })
+  assert.deepEqual(sent, [{ link: LINK }])
+  assert.ok(view.summary().some((line) => /Paired/.test(line)))
+  assert.ok(view.find({ text: /peer-bridge-16769/ }))
+  await view.unmount()
+})
+
+test('shows why pairing failed', async () => {
+  const host = mockHost({
+    requests: {
+      'bridge.status': CONNECTED,
+      'bridge.addPeer': () => {
+        throw hostError('action_failed', "That is this computer's own link.")
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  await view.type({ label: 'Add the other computer' }, LINK, { submit: true })
+  assert.ok(view.find({ text: /own link/ }))
   await view.unmount()
 })

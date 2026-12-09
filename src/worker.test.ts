@@ -113,7 +113,7 @@ test('commands toggle the tunnel and print the pairing command', async () => {
   const worker = await mountWorker(main, { host: mock })
   assert.match(String(await worker.command('peer-bridge.toggle')), /connected/i)
   assert.match(String(await worker.command('peer-bridge.toggle')), /off/i)
-  assert.match(String(await worker.command('peer-bridge.pairCommand')), /orca pair --address ws:\/\/127\.0\.0\.1:16768/)
+  assert.match(String(await worker.command('peer-bridge.pairCommand')), /Create link/)
   await worker.deactivate()
 })
 
@@ -122,5 +122,52 @@ test('auto-connect opens the tunnel when the worker starts', async () => {
   const worker = await mountWorker(main, { host: mock })
   await worker.request('bridge.status')
   assert.equal(mock.callsOf('terminal.create').length, 1)
+  await worker.deactivate()
+})
+
+const PEER_LINK = (() => {
+  const json = JSON.stringify({ v: 2, endpoint: 'ws://127.0.0.1:16769', token: 't'.repeat(80) })
+  return `orca://pair?code=${btoa(json).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
+})()
+
+test('createLink runs orca pair in a helper terminal, returns the link and closes it', async () => {
+  const chunks = (PEER_LINK.match(/.{1,40}/g) ?? []).map((chunk) => `[peer-bridge:pair] L ${chunk}`)
+  const mock = host({ lines: [...chunks, '[peer-bridge:pair] END'] })
+  const worker = await mountWorker(main, { host: mock })
+  const answer = await worker.request('bridge.createLink')
+  assert.equal(answer.link, PEER_LINK)
+  const created = mock.callsOf('terminal.create') as { command: string }[]
+  assert.match(created[0].command, /orca pair --address ws:\/\/127\.0\.0\.1:16768 --json/)
+  assert.deepEqual(mock.callsOf('terminal.close'), [{ terminalId: 'term-1' }])
+  await worker.deactivate()
+})
+
+test('addPeer refuses while the tunnel is down', async () => {
+  const mock = host()
+  const worker = await mountWorker(main, { host: mock })
+  await assert.rejects(worker.request('bridge.addPeer', { link: PEER_LINK }), /Connect the tunnel first/)
+  assert.equal(mock.callsOf('terminal.create').length, 0)
+  await worker.deactivate()
+})
+
+test('addPeer checks the link before any terminal runs it', async () => {
+  const mock = host()
+  const worker = await mountWorker(main, { host: mock })
+  await worker.request('bridge.connect')
+  await assert.rejects(worker.request('bridge.addPeer', { link: `${PEER_LINK}'; reboot` }), /not an Orca pairing link/)
+  assert.equal(mock.callsOf('terminal.create').length, 1, 'only the tunnel terminal')
+  await worker.deactivate()
+})
+
+test('addPeer saves the other computer and closes the helper terminal', async () => {
+  const mock = host({ lines: [...CONNECTED_LINES, '[peer-bridge:add] OK', '[peer-bridge:add] END'] })
+  const worker = await mountWorker(main, { host: mock })
+  await worker.request('bridge.connect')
+  const answer = await worker.request('bridge.addPeer', { link: PEER_LINK })
+  assert.equal(answer.name, 'peer-bridge-16769')
+  const created = mock.callsOf('terminal.create') as { command: string }[]
+  assert.equal(created.length, 2)
+  assert.match(created[1].command, /orca environment add --name peer-bridge-16769 --pairing-code "orca:\/\/pair\?code=/)
+  assert.equal(mock.callsOf('terminal.close').length, 1)
   await worker.deactivate()
 })

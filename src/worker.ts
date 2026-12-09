@@ -3,7 +3,18 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { pairCommand, peerUrl, tunnelCommand } from './command'
 import { parseConfig, type BridgeConfig, type ConfigResult } from './config'
+import {
+  ADD_MARKER,
+  addPeerCommand,
+  checkPastedLink,
+  createLinkCommand,
+  LINK_MARKER,
+  parseAddOutput,
+  parseLinkOutput,
+  peerName
+} from './pairing'
 import type { BridgeSnapshot } from './protocol'
+import { runOnce } from './runner'
 import { OFF, parseStatus, type TunnelState, type TunnelStatus } from './status'
 
 const TERMINAL_KEY = 'terminalId'
@@ -130,6 +141,47 @@ async function disconnect(orca: OrcaWorkerApi): Promise<BridgeSnapshot> {
   return refresh(orca)
 }
 
+async function readyConfig(orca: OrcaWorkerApi): Promise<BridgeConfig> {
+  const result = await loadConfig(orca)
+  if (!result.ok) throw new Error(`Finish the settings first: ${result.errors[0]}`)
+  return result.config
+}
+
+async function createLink(orca: OrcaWorkerApi): Promise<{ link: string }> {
+  const config = await readyConfig(orca)
+  if (config.publishPort === 0) throw new Error('Publishing is off (publish port 0): the other computer cannot reach this Orca.')
+  const lines = await runOnce(orca, {
+    workspaceId: await resolveWorkspace(orca, config),
+    title: 'Peer Bridge pairing',
+    command: createLinkCommand(config.publishPort),
+    marker: LINK_MARKER
+  })
+  const result = parseLinkOutput(lines)
+  if (!result.ok) throw new Error(result.error)
+  orca.log('pairing link created')
+  return { link: result.link }
+}
+
+async function addPeer(orca: OrcaWorkerApi, input: unknown): Promise<{ name: string }> {
+  const config = await readyConfig(orca)
+  if (config.peerPort === 0) throw new Error('The peer port is off (0): there is no tunnel to the other computer.')
+  if ((await currentStatus(orca)).state !== 'connected') throw new Error('Connect the tunnel first.')
+  const raw = typeof input === 'object' && input !== null ? (input as { link?: unknown }).link : undefined
+  const checked = checkPastedLink(typeof raw === 'string' ? raw : '', config.peerPort, config.publishPort)
+  if (!checked.ok) throw new Error(checked.error)
+  const lines = await runOnce(orca, {
+    workspaceId: await resolveWorkspace(orca, config),
+    title: 'Peer Bridge pairing',
+    command: addPeerCommand(checked.link, config.peerPort),
+    marker: ADD_MARKER
+  })
+  const result = parseAddOutput(lines)
+  if (!result.ok) throw new Error(result.error)
+  const name = peerName(config.peerPort)
+  orca.log(`paired with the other computer as ${name}`)
+  return { name }
+}
+
 function describe(snapshot: BridgeSnapshot): string {
   return `Peer Bridge is ${snapshot.state}: ${snapshot.configErrors[0] ?? snapshot.detail}`
 }
@@ -145,7 +197,7 @@ function registerCommands(orca: OrcaWorkerApi): void {
     const snapshot = await refresh(orca)
     return snapshot.pairCommand === null
       ? 'Publishing is off (publish port 0), so the other computer cannot pair with this Orca.'
-      : `Run this here, then add the printed link on your other computer (Settings → Remote Orca Servers → Add Server):\n${snapshot.pairCommand}`
+      : 'Open the Peer Bridge panel: "Create link" here, then paste the link into "Add the other computer" on the other computer.'
   })
 }
 
@@ -163,6 +215,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('bridge.status', () => refresh(orca))
   orca.panels.handle('bridge.connect', () => connect(orca))
   orca.panels.handle('bridge.disconnect', () => disconnect(orca))
+  orca.panels.handle('bridge.createLink', () => createLink(orca))
+  orca.panels.handle('bridge.addPeer', (input) => addPeer(orca, input))
   registerCommands(orca)
   orca.settings.onDidChange(() => void refresh(orca))
 
