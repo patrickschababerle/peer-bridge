@@ -1,0 +1,57 @@
+// Builds the ssh tunnel command from a validated config (see config.ts: no value can carry
+// quotes, spaces or shell metacharacters, so no further quoting is needed).
+import type { BridgeConfig } from './config'
+
+export const MARKER = '[peer-bridge]'
+export const RETRY_SECONDS = 5
+const KEEPALIVE_SECONDS = 30
+const LOOPBACK = '127.0.0.1'
+
+export function sshArgs(config: BridgeConfig): string[] {
+  const options = [
+    '-o', 'BatchMode=yes',
+    '-o', 'ExitOnForwardFailure=yes',
+    '-o', `ServerAliveInterval=${KEEPALIVE_SECONDS}`,
+    '-o', 'ServerAliveCountMax=3',
+    '-o', 'LogLevel=VERBOSE'
+  ]
+  const port = config.sshPort === 22 ? [] : ['-p', String(config.sshPort)]
+  const publish = config.publishPort === 0
+    ? []
+    : ['-R', `${LOOPBACK}:${config.publishPort}:${LOOPBACK}:${config.localOrcaPort}`]
+  const peer = config.peerPort === 0
+    ? []
+    : ['-L', `${LOOPBACK}:${config.peerPort}:${LOOPBACK}:${config.peerPort}`]
+  // -a/-x: no agent or X11 forwarding, even if ~/.ssh/config turns them on for this host.
+  // --: the target can never be read as an option (config.ts already refuses a leading dash).
+  return ['-N', '-a', '-x', ...options, ...port, ...publish, ...peer, '--', config.sshTarget]
+}
+
+/** The marker split by "" so the shell joins it in output, while the echoed command line
+ *  (which the terminal also shows) never matches it. */
+function echoMarker(text: string): string {
+  return `echo "[peer""-bridge] ${text}"`
+}
+
+/** A POSIX loop, run through sh so it works whatever the person's login shell is. */
+export function tunnelCommand(config: BridgeConfig): string {
+  const ssh = ['ssh', ...sshArgs(config)].join(' ')
+  const loop = [
+    'while :; do',
+    `${echoMarker('connecting')};`,
+    `${ssh};`,
+    `${echoMarker(`disconnected (exit $?), retrying in ${RETRY_SECONDS}s`)};`,
+    `sleep ${RETRY_SECONDS}; done`
+  ].join(' ')
+  return `sh -c '${loop}'`
+}
+
+/** What to run on this machine so the peer can pair with this Orca through the tunnel. */
+export function pairCommand(config: BridgeConfig): string | null {
+  return config.publishPort === 0 ? null : `orca pair --address ws://${LOOPBACK}:${config.publishPort}`
+}
+
+/** Where the peer's Orca answers on this machine once the tunnel is up. */
+export function peerUrl(config: BridgeConfig): string | null {
+  return config.peerPort === 0 ? null : `ws://${LOOPBACK}:${config.peerPort}`
+}

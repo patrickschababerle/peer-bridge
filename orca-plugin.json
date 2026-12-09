@@ -1,0 +1,136 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "peer-bridge",
+  "name": "Peer Bridge",
+  "version": "0.1.0",
+  "description": "Reach the Orca on your other computer through an SSH host you already use: no VPN, nothing to install, nothing stored on the SSH host.",
+  "author": {
+    "name": "Patrick Schababerle",
+    "url": "https://schababerle.digital"
+  },
+  "repository": "https://github.com/patrickschababerle/peer-bridge",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "peer-bridge",
+        "title": "Peer Bridge",
+        "icon": "link",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "peer-bridge.connect",
+        "title": "Peer Bridge: Connect"
+      },
+      {
+        "id": "peer-bridge.disconnect",
+        "title": "Peer Bridge: Disconnect"
+      },
+      {
+        "id": "peer-bridge.toggle",
+        "title": "Peer Bridge: Connect or disconnect"
+      },
+      {
+        "id": "peer-bridge.pairCommand",
+        "title": "Peer Bridge: Show pairing command"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "bridge",
+        "text": "Bridge: off",
+        "icon": "link",
+        "tone": "neutral",
+        "tooltip": "Peer Bridge: press to connect or disconnect",
+        "command": "peer-bridge.toggle"
+      }
+    ],
+    "settings": [
+      {
+        "key": "sshTarget",
+        "title": "SSH host",
+        "description": "A host both computers can reach with ssh: an alias from ~/.ssh/config or user@host. Key-based login only; nothing is installed there.",
+        "type": "string",
+        "default": "",
+        "maxLength": 253,
+        "placeholder": "my-server"
+      },
+      {
+        "key": "sshPort",
+        "title": "SSH port",
+        "type": "integer",
+        "default": 22,
+        "minimum": 1,
+        "maximum": 65535
+      },
+      {
+        "key": "localOrcaPort",
+        "title": "Local Orca port",
+        "description": "Port this Orca listens on (6768 unless you changed it).",
+        "type": "integer",
+        "default": 6768,
+        "minimum": 1,
+        "maximum": 65535
+      },
+      {
+        "key": "publishPort",
+        "title": "Publish port",
+        "description": "Port on the SSH host where this Orca is offered to your other computer (loopback only). 0 turns it off. Use the other computer's peer port here.",
+        "type": "integer",
+        "default": 16768,
+        "minimum": 0,
+        "maximum": 65535
+      },
+      {
+        "key": "peerPort",
+        "title": "Peer port",
+        "description": "Port on the SSH host where your other computer offers its Orca; it appears here as ws://127.0.0.1:<port>. 0 turns it off. Use the other computer's publish port here.",
+        "type": "integer",
+        "default": 16769,
+        "minimum": 0,
+        "maximum": 65535
+      },
+      {
+        "key": "workspaceId",
+        "title": "Workspace for the tunnel terminal",
+        "description": "Orca runs the tunnel in a terminal of a workspace. Empty: the focused workspace, else the first local one.",
+        "type": "string",
+        "default": "",
+        "maxLength": 512
+      },
+      {
+        "key": "autoConnect",
+        "title": "Connect when Orca starts",
+        "type": "boolean",
+        "default": false
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "terminal:read"
+    }
+  ]
+}
