@@ -96,7 +96,7 @@ function addPeer(): Promise<void> {
   )
 }
 
-function Pairing({ data }: { data: BridgeSnapshot }) {
+function ManualPairing({ data }: { data: BridgeSnapshot }) {
   const current = read(link)
   const working = read(pairing)
   const problem = read(pairFailure)
@@ -147,6 +147,45 @@ function Pairing({ data }: { data: BridgeSnapshot }) {
   )
 }
 
+const PEER_TONE = { online: 'success', offline: 'neutral', unknown: 'neutral' } as const
+
+function share(): Promise<void> {
+  return pair(() => plugin.request('bridge.share'), (answer) => set(snapshot, answer))
+}
+
+function OtherComputer({ data }: { data: BridgeSnapshot }) {
+  const working = read(pairing)
+  const problem = read(pairFailure) ?? data.pairingError
+  const connected = data.state === 'connected'
+  return (
+    <Card title="Other computer" description="Press Share on each computer once. Orca remembers both from then on.">
+      <Stack gap="sm">
+        <Row justify="between">
+          <Text size="sm">Tunnel on the other computer</Text>
+          <Badge tone={PEER_TONE[data.peer]}>{connected ? data.peer : 'unknown'}</Badge>
+        </Row>
+        <Text size="sm">
+          {data.access !== null
+            ? `You can open it: Settings → Remote Orca Servers → ${data.access}.`
+            : 'You cannot open it yet: press Share on the other computer.'}
+        </Text>
+        <Text size="sm">{data.shared ? 'It can open this Orca.' : 'It cannot open this Orca yet.'}</Text>
+        <Button
+          icon="globe"
+          disabled={working || !connected || data.peer !== 'online'}
+          onPress={() => void share()}
+        >
+          {data.shared ? 'Share this Orca again' : 'Share this Orca'}
+        </Button>
+        {connected && data.peer === 'offline' ? (
+          <Text muted size="sm">Start Peer Bridge on the other computer to share.</Text>
+        ) : null}
+        {problem !== null ? <Callout tone="danger" title="Sharing did not work">{problem}</Callout> : null}
+      </Stack>
+    </Card>
+  )
+}
+
 export default function Panel() {
   const data = read(snapshot)
   if (data === null) return <Text muted>Loading…</Text>
@@ -173,7 +212,7 @@ export default function Panel() {
       )}
       {error !== null ? <Callout tone="danger" title="That did not work">{error}</Callout> : null}
       <Controls state={data.state} configured={data.configErrors.length === 0} />
-      {data.configErrors.length === 0 ? <Pairing data={data} /> : null}
+      {data.configErrors.length > 0 ? null : data.canShare ? <OtherComputer data={data} /> : <ManualPairing data={data} />}
     </Stack>
   )
 }

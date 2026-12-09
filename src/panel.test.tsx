@@ -10,7 +10,12 @@ const OFF: BridgeSnapshot = {
   publishPort: 16768,
   peerPort: 16769,
   pairCommand: 'orca pair --address ws://127.0.0.1:16768',
-  peerUrl: 'ws://127.0.0.1:16769'
+  peerUrl: 'ws://127.0.0.1:16769',
+  canShare: false,
+  peer: 'unknown',
+  access: null,
+  shared: false,
+  pairingError: null
 }
 const CONNECTED: BridgeSnapshot = { ...OFF, state: 'connected', detail: 'Connected through jump.' }
 
@@ -103,5 +108,40 @@ test('shows why pairing failed', async () => {
   const view = await mount(panel, { host })
   await view.type({ label: 'Add the other computer' }, LINK, { submit: true })
   assert.ok(view.find({ text: /own link/ }))
+  await view.unmount()
+})
+
+const SHARING: BridgeSnapshot = { ...CONNECTED, canShare: true, peer: 'online' }
+
+test('shows the other computer and shares with one press', async () => {
+  const host = mockHost({
+    requests: {
+      'bridge.status': SHARING,
+      'bridge.share': { ...SHARING, shared: true }
+    }
+  })
+  const view = await mount(panel, { host })
+  assert.ok(view.find({ text: 'online' }))
+  assert.ok(view.find({ text: /You cannot open it yet/ }))
+  assert.equal(view.find({ text: /Add the other computer/ }), null, 'no link pasting')
+  await view.press({ text: 'Share this Orca' })
+  assert.ok(view.find({ text: 'It can open this Orca.' }))
+  assert.ok(view.find({ text: 'Share this Orca again' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('shows access the other computer granted', async () => {
+  const host = mockHost({ requests: { 'bridge.status': { ...SHARING, access: 'peer-bridge-16769' } } })
+  const view = await mount(panel, { host })
+  assert.ok(view.find({ text: /Remote Orca Servers → peer-bridge-16769/ }))
+  await view.unmount()
+})
+
+test('cannot share while the other computer is offline', async () => {
+  const host = mockHost({ requests: { 'bridge.status': { ...SHARING, peer: 'offline' } } })
+  const view = await mount(panel, { host })
+  assert.ok(view.find({ text: /Start Peer Bridge on the other computer/ }))
+  await assert.rejects(view.press({ text: 'Share this Orca' }), /disabled/)
   await view.unmount()
 })

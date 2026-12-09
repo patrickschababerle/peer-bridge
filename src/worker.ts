@@ -15,12 +15,17 @@ import {
 } from './pairing'
 import type { BridgeSnapshot } from './protocol'
 import { runOnce } from './runner'
+import { parseOffer, parsePresence, parseShareOutput, SHARE_MARKER, shareCommand, type PeerPresence } from './share'
 import { OFF, parseStatus, type TunnelState, type TunnelStatus } from './status'
 
 const TERMINAL_KEY = 'terminalId'
 const STATUS_ITEM = 'bridge'
 const POLL_MS = 3000
-const READ_LINES = 60
+const READ_LINES = 150
+const ACCESS_KEY = 'access'
+const SHARED_KEY = 'shared'
+const HANDLED_OFFER_KEY = 'handledOffer'
+const ERROR_KEY = 'pairingError'
 
 const TONES: Record<TunnelState, 'neutral' | 'accent' | 'success' | 'danger'> = {
   off: 'neutral',
@@ -31,6 +36,7 @@ const TONES: Record<TunnelState, 'neutral' | 'accent' | 'success' | 'danger'> = 
 
 let poller: ReturnType<typeof setInterval> | null = null
 let lastPublished = ''
+let pairingBusy = false
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -45,29 +51,69 @@ async function storedTerminal(orca: OrcaWorkerApi): Promise<string | null> {
   return typeof value === 'string' && value !== '' ? value : null
 }
 
+interface Tunnel {
+  readonly status: TunnelStatus
+  readonly peer: PeerPresence
+  readonly offer: string | null
+}
+
+const NO_TUNNEL: Tunnel = { status: OFF, peer: 'unknown', offer: null }
+
 /** null when the terminal is gone (closed by hand, Orca restarted, plugin reloaded). */
-async function readTunnel(orca: OrcaWorkerApi, terminalId: string): Promise<TunnelStatus | null> {
+async function readTunnel(orca: OrcaWorkerApi, terminalId: string): Promise<Tunnel | null> {
   try {
     const { lines } = await orca.host.call('terminal.read', { terminalId, maxLines: READ_LINES })
-    return parseStatus(lines)
+    const status = parseStatus(lines)
+    return {
+      status,
+      peer: status.state === 'connected' ? parsePresence(lines) : 'unknown',
+      offer: parseOffer(lines)
+    }
   } catch (error: unknown) {
     orca.log(`tunnel terminal ${terminalId} is gone: ${errorMessage(error)}`)
     return null
   }
 }
 
-async function currentStatus(orca: OrcaWorkerApi): Promise<TunnelStatus> {
+async function currentTunnel(orca: OrcaWorkerApi): Promise<Tunnel> {
   const terminalId = await storedTerminal(orca)
-  if (terminalId === null) return OFF
-  const status = await readTunnel(orca, terminalId)
-  if (status !== null) return status
+  if (terminalId === null) return NO_TUNNEL
+  const tunnel = await readTunnel(orca, terminalId)
+  if (tunnel !== null) return tunnel
   await orca.storage.delete(TERMINAL_KEY)
-  return OFF
+  return NO_TUNNEL
 }
 
-function toSnapshot(result: ConfigResult, status: TunnelStatus): BridgeSnapshot {
-  const config: BridgeConfig | null = result.ok ? result.config : null
+async function currentStatus(orca: OrcaWorkerApi): Promise<TunnelStatus> {
+  return (await currentTunnel(orca)).status
+}
+
+interface Pairing {
+  readonly access: string | null
+  readonly shared: boolean
+  readonly pairingError: string | null
+}
+
+async function readPairing(orca: OrcaWorkerApi): Promise<Pairing> {
+  const [access, shared, pairingError] = await Promise.all([
+    orca.storage.get(ACCESS_KEY),
+    orca.storage.get(SHARED_KEY),
+    orca.storage.get(ERROR_KEY)
+  ])
   return {
+    access: typeof access === 'string' ? access : null,
+    shared: shared === true,
+    pairingError: typeof pairingError === 'string' ? pairingError : null
+  }
+}
+
+function toSnapshot(result: ConfigResult, tunnel: Tunnel, pairing: Pairing): BridgeSnapshot {
+  const config: BridgeConfig | null = result.ok ? result.config : null
+  const status = tunnel.status
+  return {
+    ...pairing,
+    canShare: config !== null && config.publishPort !== 0 && config.peerPort !== 0,
+    peer: tunnel.peer,
     state: status.state,
     detail: status.detail,
     configErrors: result.ok ? [] : result.errors,
@@ -97,7 +143,10 @@ async function publish(orca: OrcaWorkerApi, snapshot: BridgeSnapshot): Promise<v
 }
 
 async function refresh(orca: OrcaWorkerApi): Promise<BridgeSnapshot> {
-  const snapshot = toSnapshot(await loadConfig(orca), await currentStatus(orca))
+  const config = await loadConfig(orca)
+  const tunnel = await currentTunnel(orca)
+  if (config.ok && tunnel.offer !== null) await acceptOffer(orca, config.config, tunnel.offer)
+  const snapshot = toSnapshot(config, tunnel, await readPairing(orca))
   await publish(orca, snapshot)
   return snapshot
 }
@@ -182,6 +231,65 @@ async function addPeer(orca: OrcaWorkerApi, input: unknown): Promise<{ name: str
   return { name }
 }
 
+/** The other computer pressed Share: save it as a remote Orca server, once per link. */
+async function acceptOffer(orca: OrcaWorkerApi, config: BridgeConfig, link: string): Promise<void> {
+  if (pairingBusy || (await orca.storage.get(HANDLED_OFFER_KEY)) === link.slice(-32)) return
+  pairingBusy = true
+  try {
+    await orca.storage.set(HANDLED_OFFER_KEY, link.slice(-32))
+    const checked = checkPastedLink(link, config.peerPort, config.publishPort)
+    if (!checked.ok) throw new Error(checked.error)
+    const result = parseAddOutput(
+      await runOnce(orca, {
+        workspaceId: await resolveWorkspace(orca, config),
+        title: 'Peer Bridge pairing',
+        command: addPeerCommand(checked.link, config.peerPort),
+        marker: ADD_MARKER
+      })
+    )
+    if (!result.ok) throw new Error(result.error)
+    await orca.storage.set(ACCESS_KEY, peerName(config.peerPort))
+    await orca.storage.delete(ERROR_KEY)
+    orca.log(`the other computer shared its Orca; saved as ${peerName(config.peerPort)}`)
+  } catch (error: unknown) {
+    await orca.storage.set(ERROR_KEY, `Could not add the other computer: ${errorMessage(error)}`)
+  } finally {
+    pairingBusy = false
+  }
+}
+
+async function share(orca: OrcaWorkerApi): Promise<BridgeSnapshot> {
+  const config = await readyConfig(orca)
+  if (config.publishPort === 0 || config.peerPort === 0) {
+    throw new Error('Sharing needs both directions: set the publish port and the peer port.')
+  }
+  const tunnel = await currentTunnel(orca)
+  if (tunnel.status.state !== 'connected') throw new Error('Connect the tunnel first.')
+  if (tunnel.peer === 'offline') throw new Error('The other computer is not connected. Start Peer Bridge there first.')
+  if (pairingBusy) throw new Error('Pairing is already running.')
+  pairingBusy = true
+  try {
+    const result = parseShareOutput(
+      await runOnce(orca, {
+        workspaceId: await resolveWorkspace(orca, config),
+        title: 'Peer Bridge sharing',
+        command: shareCommand(config),
+        marker: SHARE_MARKER
+      })
+    )
+    if (!result.ok) {
+      await orca.storage.set(ERROR_KEY, result.error)
+      throw new Error(result.error)
+    }
+    await orca.storage.set(SHARED_KEY, true)
+    await orca.storage.delete(ERROR_KEY)
+    orca.log('shared this Orca with the other computer')
+  } finally {
+    pairingBusy = false
+  }
+  return refresh(orca)
+}
+
 function describe(snapshot: BridgeSnapshot): string {
   return `Peer Bridge is ${snapshot.state}: ${snapshot.configErrors[0] ?? snapshot.detail}`
 }
@@ -197,7 +305,7 @@ function registerCommands(orca: OrcaWorkerApi): void {
     const snapshot = await refresh(orca)
     return snapshot.pairCommand === null
       ? 'Publishing is off (publish port 0), so the other computer cannot pair with this Orca.'
-      : 'Open the Peer Bridge panel: "Create link" here, then paste the link into "Add the other computer" on the other computer.'
+      : 'Open the Peer Bridge panel and press "Share this Orca" on each computer.'
   })
 }
 
@@ -215,6 +323,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('bridge.status', () => refresh(orca))
   orca.panels.handle('bridge.connect', () => connect(orca))
   orca.panels.handle('bridge.disconnect', () => disconnect(orca))
+  orca.panels.handle('bridge.share', () => share(orca))
   orca.panels.handle('bridge.createLink', () => createLink(orca))
   orca.panels.handle('bridge.addPeer', (input) => addPeer(orca, input))
   registerCommands(orca)

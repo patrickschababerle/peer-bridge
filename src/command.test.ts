@@ -14,7 +14,7 @@ const CONFIG: BridgeConfig = {
 
 test('publishes this Orca and pulls in the peer, both on loopback only', () => {
   const args = sshArgs(CONFIG)
-  assert.ok(args.includes('-N'))
+  assert.ok(args.includes('-tt'))
   assert.deepEqual(args.slice(args.indexOf('-R'), args.indexOf('-R') + 2), ['-R', '127.0.0.1:16768:127.0.0.1:6768'])
   assert.deepEqual(args.slice(args.indexOf('-L'), args.indexOf('-L') + 2), ['-L', '127.0.0.1:16769:127.0.0.1:16769'])
   assert.deepEqual(args.slice(-2), ['--', 'jump.example.com'])
@@ -50,7 +50,7 @@ test('wraps ssh in a POSIX reconnect loop that works from any login shell', () =
   assert.match(command, /^sh -c '/)
   assert.match(command, /while :; do/)
   assert.match(command, /sleep \d+; done'$/)
-  assert.match(command, /ssh -N /)
+  assert.match(command, /ssh -tt /)
 })
 
 test('the echoed command line never looks like a status marker', () => {

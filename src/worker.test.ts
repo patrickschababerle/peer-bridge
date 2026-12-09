@@ -53,7 +53,7 @@ test('connect opens one tunnel terminal in the focused workspace', async () => {
   const created = mock.callsOf('terminal.create') as { workspaceId: string; command: string }[]
   assert.equal(created.length, 1)
   assert.equal(created[0].workspaceId, 'ws-1')
-  assert.match(created[0].command, /ssh -N .*-R 127\.0\.0\.1:16768:127\.0\.0\.1:6768/)
+  assert.match(created[0].command, /ssh -tt .*-R 127\.0\.0\.1:16768:127\.0\.0\.1:6768/)
 
   await worker.request('bridge.connect')
   assert.equal(mock.callsOf('terminal.create').length, 1, 'a second connect reuses the running tunnel')
@@ -113,7 +113,7 @@ test('commands toggle the tunnel and print the pairing command', async () => {
   const worker = await mountWorker(main, { host: mock })
   assert.match(String(await worker.command('peer-bridge.toggle')), /connected/i)
   assert.match(String(await worker.command('peer-bridge.toggle')), /off/i)
-  assert.match(String(await worker.command('peer-bridge.pairCommand')), /Create link/)
+  assert.match(String(await worker.command('peer-bridge.pairCommand')), /Share this Orca/)
   await worker.deactivate()
 })
 
@@ -169,5 +169,42 @@ test('addPeer saves the other computer and closes the helper terminal', async ()
   assert.equal(created.length, 2)
   assert.match(created[1].command, /orca environment add --name peer-bridge-16769 --pairing-code "orca:\/\/pair\?code=/)
   assert.equal(mock.callsOf('terminal.close').length, 1)
+  await worker.deactivate()
+})
+
+test('share sends this Orca to the other computer when both tunnels are up', async () => {
+  const lines = [...CONNECTED_LINES, '[peer-bridge:peer] online', '[peer-bridge:share] OK', '[peer-bridge:share] END']
+  const mock = host({ lines })
+  const worker = await mountWorker(main, { host: mock })
+  await worker.request('bridge.connect')
+  const status = await worker.request('bridge.share')
+  assert.equal(status.shared, true)
+  assert.equal(status.peer, 'online')
+  const created = mock.callsOf('terminal.create') as { command: string }[]
+  assert.match(created[1].command, /dd of=\.peer-bridge\/inbox-16769/)
+  assert.equal(mock.callsOf('terminal.close').length, 1, 'only the helper terminal closes')
+  await worker.deactivate()
+})
+
+test('share refuses while the other computer is offline', async () => {
+  const mock = host({ lines: [...CONNECTED_LINES, '[peer-bridge:peer] offline'] })
+  const worker = await mountWorker(main, { host: mock })
+  await worker.request('bridge.connect')
+  await assert.rejects(worker.request('bridge.share'), /not connected/)
+  assert.equal(mock.callsOf('terminal.create').length, 1)
+  await worker.deactivate()
+})
+
+test('a link the other computer shared is added once, automatically', async () => {
+  const chunks = (PEER_LINK.match(/.{1,40}/g) ?? []).map((chunk) => `[peer-bridge:offer] L ${chunk}`)
+  const lines = [...CONNECTED_LINES, ...chunks, '[peer-bridge:offer] END', '[peer-bridge:add] OK', '[peer-bridge:add] END']
+  const mock = host({ lines })
+  const worker = await mountWorker(main, { host: mock })
+  await worker.request('bridge.connect')
+  const status = await worker.request('bridge.status')
+  assert.equal(status.access, 'peer-bridge-16769')
+  await worker.request('bridge.status')
+  const adds = (mock.callsOf('terminal.create') as { command: string }[]).filter((call) => call.command.includes('environment add'))
+  assert.equal(adds.length, 1, 'the same link is never added twice')
   await worker.deactivate()
 })

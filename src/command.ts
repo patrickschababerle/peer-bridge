@@ -1,6 +1,7 @@
 // Builds the ssh tunnel command from a validated config (see config.ts: no value can carry
 // quotes, spaces or shell metacharacters, so no further quoting is needed).
 import type { BridgeConfig } from './config'
+import { remoteCommand } from './share'
 
 export const MARKER = '[peer-bridge]'
 export const RETRY_SECONDS = 5
@@ -24,7 +25,13 @@ export function sshArgs(config: BridgeConfig): string[] {
     : ['-L', `${LOOPBACK}:${config.peerPort}:${LOOPBACK}:${config.peerPort}`]
   // -a/-x: no agent or X11 forwarding, even if ~/.ssh/config turns them on for this host.
   // --: the target can never be read as an option (config.ts already refuses a leading dash).
-  return ['-N', '-a', '-x', ...options, ...port, ...publish, ...peer, '--', config.sshTarget]
+  // -tt: the SSH host's mailbox script (share.ts) gets a terminal, so it ends with the connection.
+  return ['-tt', '-a', '-x', ...options, ...port, ...publish, ...peer, '--', config.sshTarget]
+}
+
+/** sshArgs plus the remote command; the last element is quoted for the shell (base64, safe). */
+function sshCommandLine(config: BridgeConfig): string {
+  return ['ssh', ...sshArgs(config), `"${remoteCommand(config)}"`].join(' ')
 }
 
 /** The marker split by "" so the shell joins it in output, while the echoed command line
@@ -35,7 +42,7 @@ function echoMarker(text: string): string {
 
 /** A POSIX loop, run through sh so it works whatever the person's login shell is. */
 export function tunnelCommand(config: BridgeConfig): string {
-  const ssh = ['ssh', ...sshArgs(config)].join(' ')
+  const ssh = sshCommandLine(config)
   const loop = [
     'while :; do',
     `${echoMarker('connecting')};`,

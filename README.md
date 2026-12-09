@@ -42,11 +42,10 @@ only while its sshd has `GatewayPorts no` (the default) or `clientspecified`; wi
 
    One computer's publish port is the other's peer port.
 3. Press **Connect** in the Peer Bridge panel (or the status bar item) on both computers.
-4. Pair once in each direction, all in the panel: on computer A press **Create link for the
-   other computer** and copy the link; on computer B paste it into **Add the other computer**
-   and press **Add**. Then the same from B to A. The other computer then appears under
-   Settings → Remote Orca Servers as `peer-bridge-<peer port>`; pairing again replaces it.
-   The link grants access to that Orca: move it only between your own computers.
+4. Press **Share this Orca** in the panel on each computer once, as soon as the panel shows the
+   other computer as `online`. The other computer adds this one by itself; it then appears under
+   Settings → Remote Orca Servers as `peer-bridge-<peer port>`. Sharing again replaces it.
+   (With only one direction configured, the panel offers a link to copy and paste instead.)
 
 Turn on **Connect when Orca starts** to skip step 3 from then on.
 
@@ -56,6 +55,14 @@ Turn on **Connect when Orca starts** to skip step 3 from then on.
   and runs `ssh -N` with the two forwards in a reconnect loop.
 - Reads that terminal's output to show the state: `off`, `connecting`, `connected` or `error`.
 - Closes only the terminal it opened.
+- Runs a small POSIX script on the SSH host for as long as the tunnel is up (sent with the ssh
+  command, nothing installed): it reports whether the other computer's tunnel is up and keeps
+  an empty mailbox for this computer, a named pipe `~/.peer-bridge/inbox-<publish port>`
+  (mode 600). It removes the pipe, and the folder when empty, when the connection ends.
+- **Share** asks this computer's Orca for an access link and writes it into the other
+  computer's pipe over ssh. A pipe holds nothing on disk: the link goes straight from one ssh
+  session to the other. The other computer checks the link (exact format, and it must dial
+  back through the tunnel) and saves it as a remote Orca server, once per link.
 - For pairing, runs Orca's own CLI (`orca pair`, `orca environment rm|add`) in a short-lived
   helper terminal, reads the result back and closes it again. A pasted link is checked first:
   exact `orca://pair?code=` format, and it must dial the other computer through the tunnel.
@@ -68,11 +75,17 @@ letters, digits, `.`, `_`, `-` and one `@`.
 ## Privacy
 
 Repositories, worktrees, terminals and agents stay on the computer that runs them. The SSH
-host stores nothing. Traffic is encrypted by SSH between each computer and the SSH host;
+host stores nothing: while a tunnel is up it holds one empty named pipe per computer, which
+disappears with the connection. Traffic is encrypted by SSH between each computer and the SSH host;
 on the SSH host itself it passes between the two SSH sessions over loopback, so whoever has
 root on that host could read it while it flows. On a host shared with other users, anyone
 logged in there can also connect to the published port (Orca's pairing still has to accept
-them) or take the peer port first so your tunnel cannot start. Use a host you control.
+them) or take the peer port first so your tunnel cannot start, and anyone able to write
+your mailbox pipe (root, or your own account there) could hand this computer an access link to
+a different Orca on the peer port. Use a host you control.
+
+The SSH host needs a POSIX `sh` with `mkfifo`, `timeout`, `dd`, `base64` and `ss` (any common
+Linux). Without them the tunnel still works; Share does not.
 
 ## Troubleshooting
 
